@@ -20,6 +20,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .protocol import (
+    BulbDeviceID,
+    async_device_id,
     async_query_state,
     async_send_cct,
     async_send_power,
@@ -61,8 +63,10 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     data = hass.data[DOMAIN][entry.entry_id]
+    device_id = await async_device_id(data[CONF_HOST])
+
     async_add_entities(
-        [BriturnLight(entry.entry_id, data[CONF_HOST], data.get(CONF_NAME) or "Briturn")],
+        [BriturnLight(entry.entry_id, device_id if device_id is not None else data[CONF_HOST], data.get(CONF_NAME) or "Briturn")],
         update_before_add=True,
     )
 
@@ -74,8 +78,8 @@ class BriturnLight(LightEntity):
     _attr_has_entity_name = False
     _attr_should_poll = True
 
-    def __init__(self, entry_id: str, host: str, name: str) -> None:
-        self._host = host
+    def __init__(self, entry_id: str, device_id_or_host: BulbDeviceID|str, name: str) -> None:
+        self._host = device_id_or_host.ip_local if isinstance(device_id_or_host, BulbDeviceID) else device_id_or_host
         self._attr_unique_id = f"briturn_{entry_id}"
         self._attr_name = name
         self._attr_is_on = False
@@ -88,7 +92,8 @@ class BriturnLight(LightEntity):
             identifiers={(DOMAIN, entry_id)},
             name=name,
             manufacturer="Briturn",
-            model="Zengge 2014 Wi-Fi Bulb",
+            model=device_id_or_host.controller_model if isinstance(device_id_or_host, BulbDeviceID) else None,
+            sw_version=device_id_or_host.firmware_version if isinstance(device_id_or_host, BulbDeviceID) else None,
         )
 
     async def async_turn_on(self, **kwargs: Any) -> None:

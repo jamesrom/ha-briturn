@@ -214,7 +214,7 @@ async def _rwtcp(host: str, port: int, payload: bytes, read_bytes: int, timeout:
             pass
 
 
-async def _rwudp(host: str, port: int, payload: bytes, timeout: float) -> bytes:
+async def _rwudp(host: str, port: int, payload: bytes, timeout: float = 3.0) -> bytes:
     socket = await asyncudp.create_socket(remote_addr=(host, port))
     try:
         socket.sendto(payload)
@@ -260,6 +260,7 @@ async def async_device_id(host: str, smart_control_port: int = 48899, timeout: f
     if resp_cloud_data is not None:
         device_id.cloud_api_protocol, device_id.cloud_api_port, device_id.cloud_api_endpoint = resp_cloud_data
 
+    device_id.freeze()
     return device_id
 
 
