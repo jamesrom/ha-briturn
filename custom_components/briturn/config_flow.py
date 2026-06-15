@@ -10,7 +10,7 @@ from homeassistant.const import CONF_HOST, CONF_NAME
 from homeassistant.data_entry_flow import FlowResult
 
 from .const import DEFAULT_NAME, DOMAIN
-from .protocol import async_query_state
+from .protocol import async_device_id, async_query_state
 
 class BriturnConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
@@ -24,19 +24,31 @@ class BriturnConfigFlow(ConfigFlow, domain=DOMAIN):
         """Validate user input and unique ID."""
         errors: dict[str, str] = {}
 
-        await self.async_set_unique_id(host)
 
-        # Prevent adding the same host/device twice.
-        self._abort_if_unique_id_configured()
-
+        device_id = None
         state = None
         try:
+            device_id = await async_device_id(host)
             state = await async_query_state(host)
         except (OSError, TimeoutError):
             errors["base"] = "cannot_connect"
 
-        if state is None and not errors:
+        if device_id is None:
             errors["base"] = "cannot_connect"
+            errors["controller_port"] = "cannot_connect_controller_port"
+
+        if state is None:
+            errors["base"] = "cannot_connect"
+            errors["light_port"] = "cannot_connect_light_port"
+        
+        if len(errors) > 0:
+            return errors
+        
+        await self.async_set_unique_id(device_id.mac_address_ble_pretty) # type: ignore
+        
+        # Prevent adding the same host/device twice.
+        if not reconfigure:
+            self._abort_if_unique_id_configured()
 
         return errors
 
