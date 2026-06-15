@@ -31,6 +31,7 @@ from .protocol import (
 _LOGGER = logging.getLogger(__name__)
 
 SCAN_INTERVAL = timedelta(seconds=30)
+POLL_FAILURE_TOLERANCE = 2
 
 MIN_KELVIN = 2700
 MAX_KELVIN = 6500
@@ -77,6 +78,8 @@ class BriturnLight(LightEntity):
     _attr_max_color_temp_kelvin = MAX_KELVIN
     _attr_has_entity_name = False
     _attr_should_poll = True
+
+    _poll_failure_counter = 0
 
     def __init__(self, entry_id: str, device_id_or_host: BulbDeviceID|str, name: str) -> None:
         self._host = device_id_or_host.ip_local if isinstance(device_id_or_host, BulbDeviceID) else device_id_or_host
@@ -152,7 +155,10 @@ class BriturnLight(LightEntity):
             state = await async_query_state(self._host)
         except (OSError, TimeoutError) as err:
             _LOGGER.debug("briturn %s poll failed: %s", self._host, err)
-            self._attr_available = False
+            self._poll_failure_counter += 1
+
+            if (self._poll_failure_counter > POLL_FAILURE_TOLERANCE):
+                self._attr_available = False
             return
 
         if state is None:
@@ -161,6 +167,7 @@ class BriturnLight(LightEntity):
 
         self._attr_available = True
         self._attr_is_on = state.is_on
+        self._poll_failure_counter = 0
         if state.brightness:
             self._attr_brightness = state.brightness
         if state.is_rgb_mode:
