@@ -132,7 +132,7 @@ class BulbDeviceID:
 def parse_device_id(resp: bytes, freeze: bool = False) -> BulbDeviceID|None:
     """Parse a comma-separated response from the HF-A11ASSISTHREAD UDP command.
     """
-    data = str(resp).split(",")
+    data = resp.decode("utf-8").split(",")
     if len(data) < 2:
         return None
     else:
