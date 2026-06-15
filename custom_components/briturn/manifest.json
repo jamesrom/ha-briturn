@@ -7,6 +7,6 @@
   "documentation": "https://github.com/jamesrom/ha-briturn",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/jamesrom/ha-briturn/issues",
-  "requirements": [],
+  "requirements": ["asyncudp==0.11.0"],
   "version": "0.1.0"
 }
