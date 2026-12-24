@@ -1,8 +1,10 @@
 """Briturn light entity: on/off, brightness, RGB, and color temperature."""
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 import logging
+import time
 from typing import Any
 
 from homeassistant.components.light import (
@@ -29,6 +31,9 @@ from .protocol import (
 _LOGGER = logging.getLogger(__name__)
 
 SCAN_INTERVAL = timedelta(seconds=30)
+# After a command, ignore polled state briefly: the bulb may not have
+# applied it yet and a stale read would revert the optimistic state.
+COMMAND_GRACE_SECONDS = 5.0
 
 MIN_KELVIN = 2700
 MAX_KELVIN = 6500
@@ -78,6 +83,10 @@ class BriturnLight(LightEntity):
         self._host = host
         self._attr_unique_id = f"briturn_{entry_id}"
         self._attr_name = name
+        self._attr_scan_interval = SCAN_INTERVAL
+        # Serializes bulb I/O so a poll cannot interleave with a command.
+        self._io_lock = asyncio.Lock()
+        self._last_command_at = 0.0
         self._attr_is_on = False
         self._attr_brightness = 255
         self._attr_color_mode = ColorMode.COLOR_TEMP
@@ -98,55 +107,66 @@ class BriturnLight(LightEntity):
         kelvin = kwargs.get(ATTR_COLOR_TEMP_KELVIN)
 
         try:
-            if rgb is not None:
-                self._unscaled_rgb = tuple(int(c) for c in rgb)  # type: ignore[assignment]
-                self._attr_rgb_color = self._unscaled_rgb
-                self._attr_color_mode = ColorMode.RGB
-                await async_send_rgb(self._host, *_scale_rgb(self._unscaled_rgb, brightness))
-            elif kelvin is not None:
-                self._attr_color_temp_kelvin = int(kelvin)
-                self._attr_color_mode = ColorMode.COLOR_TEMP
-                ww, cw = _kelvin_to_ww_cw(self._attr_color_temp_kelvin, brightness)
-                await async_send_cct(self._host, ww, cw)
-            else:
-                # No color specified — re-issue current color at the new brightness.
-                if self._attr_color_mode == ColorMode.RGB:
+            async with self._io_lock:
+                if rgb is not None:
+                    self._unscaled_rgb = tuple(int(c) for c in rgb)  # type: ignore[assignment]
+                    self._attr_rgb_color = self._unscaled_rgb
+                    self._attr_color_mode = ColorMode.RGB
                     await async_send_rgb(self._host, *_scale_rgb(self._unscaled_rgb, brightness))
-                else:
-                    ww, cw = _kelvin_to_ww_cw(
-                        self._attr_color_temp_kelvin or (MIN_KELVIN + MAX_KELVIN) // 2,
-                        brightness,
-                    )
+                elif kelvin is not None:
+                    self._attr_color_temp_kelvin = int(kelvin)
+                    self._attr_color_mode = ColorMode.COLOR_TEMP
+                    ww, cw = _kelvin_to_ww_cw(self._attr_color_temp_kelvin, brightness)
                     await async_send_cct(self._host, ww, cw)
+                else:
+                    # No color specified — re-issue current color at the new brightness.
+                    if self._attr_color_mode == ColorMode.RGB:
+                        await async_send_rgb(self._host, *_scale_rgb(self._unscaled_rgb, brightness))
+                    else:
+                        ww, cw = _kelvin_to_ww_cw(
+                            self._attr_color_temp_kelvin or (MIN_KELVIN + MAX_KELVIN) // 2,
+                            brightness,
+                        )
+                        await async_send_cct(self._host, ww, cw)
 
-            await async_send_power(self._host, True)
-            self._attr_brightness = brightness
-            self._attr_is_on = True
-            self._attr_available = True
+                await async_send_power(self._host, True)
+                self._last_command_at = time.monotonic()
+                self._attr_brightness = brightness
+                self._attr_is_on = True
+                self._attr_available = True
         except (OSError, TimeoutError) as err:
             _LOGGER.warning("briturn %s turn_on failed: %s", self._host, err)
             self._attr_available = False
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         try:
-            await async_send_power(self._host, False)
-            self._attr_is_on = False
-            self._attr_available = True
+            async with self._io_lock:
+                await async_send_power(self._host, False)
+                self._last_command_at = time.monotonic()
+                self._attr_is_on = False
+                self._attr_available = True
         except (OSError, TimeoutError) as err:
             _LOGGER.warning("briturn %s turn_off failed: %s", self._host, err)
             self._attr_available = False
 
     async def async_update(self) -> None:
-        try:
-            state = await async_query_state(self._host)
-        except (OSError, TimeoutError) as err:
-            _LOGGER.debug("briturn %s poll failed: %s", self._host, err)
-            self._attr_available = False
-            return
+        async with self._io_lock:
+            try:
+                state = await async_query_state(self._host)
+            except (OSError, TimeoutError) as err:
+                _LOGGER.debug("briturn %s poll failed: %s", self._host, err)
+                self._attr_available = False
+                return
 
-        if state is None:
-            self._attr_available = False
-            return
+            if state is None:
+                self._attr_available = False
+                return
+
+            # Keep the optimistic state until the bulb has had time to apply
+            # recent commands; a stale read would flip the state back.
+            if time.monotonic() - self._last_command_at < COMMAND_GRACE_SECONDS:
+                self._attr_available = True
+                return
 
         self._attr_available = True
         self._attr_is_on = state.is_on
